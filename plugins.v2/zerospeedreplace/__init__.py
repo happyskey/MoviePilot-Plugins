@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.0"
+    plugin_version = "0.3.1"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -347,9 +347,8 @@ class ZeroSpeedReplace(_PluginBase):
 
     def _is_bdmv_torrent(self, torrent, downloader_obj) -> bool:
         """
-        严格检测是否为真实 BDMV 目录结构：
-        只看文件列表里是否存在 BDMV/ 目录，完全不使用种子名称判断
-        （避免 BMDru / BMD 等组名误判）
+        检测是否为真实 BDMV 目录结构（只看文件列表，不用种子名）。
+        兼容多种路径写法：BDMV/、/BDMV/、BDMV\\、以及常见蓝光文件特征。
         """
         try:
             files = []
@@ -366,15 +365,27 @@ class ZeroSpeedReplace(_PluginBase):
                 files = getattr(torrent, "files", None) or []
 
             if not files:
-                # 没有任何文件信息时，不判定为 BDMV，避免误删
+                logger.debug(f"{self.plugin_name}: 无文件列表，跳过 BDMV 检测")
                 return False
+
+            # 只抽样前 30 个文件打调试日志，避免刷屏
+            sample = []
+            for idx, f in enumerate(files[:30]):
+                path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "")
+                sample.append(path)
+            if sample:
+                logger.debug(f"{self.plugin_name}: 文件列表示例({len(files)}个): {sample}")
 
             for f in files:
                 path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "")
-                path_upper = path.upper().replace("\\", "/")
-                # 必须出现真正的 BDMV 目录
-                if "/BDMV/" in path_upper or path_upper.startswith("BDMV/"):
+                path_norm = path.upper().replace("\\", "/").replace("//", "/")
+                # 关键特征：路径中出现 BDMV 目录
+                if "BDMV/" in path_norm or path_norm.startswith("BDMV") or "/BDMV" in path_norm:
                     logger.info(f"{self.plugin_name}: 检测到真实BDMV目录文件: {path}")
+                    return True
+                # 补充特征：典型蓝光文件
+                if any(x in path_norm for x in ("/STREAM/", "INDEX.BDMV", "MOVIEOBJECT.BDM", ".M2TS", "/CERTIFICATE/")):
+                    logger.info(f"{self.plugin_name}: 检测到蓝光特征文件，判定为BDMV: {path}")
                     return True
             return False
         except Exception as e:
