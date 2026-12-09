@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.7"
+    plugin_version = "0.3.8"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -642,112 +642,145 @@ class ZeroSpeedReplace(_PluginBase):
         return torrent_hash.lower() in data
 
     def _extract_keyword(self, torrent_name: str) -> str:
+
+        """从种子名提取搜索关键词（对齐 qboptimizer）"""
         import re
         name = torrent_name or ""
-        # 去掉常见技术标签和发布组
         patterns = [
-            r"\b(1080p|720p|480p|2160p|4K|UHD|HDR|DoVi|DV)\b",
-            r"\b(BluRay|BDRip|DVDRip|WEBRip|WEB-DL|WEB|HDTV|Remux)\b",
-            r"\b(x264|x265|H\.?264|H\.?265|HEVC|AVC)\b",
-            r"\b(AAC|AC3|DTS|FLAC|DDP|Atmos|TrueHD|AAC2\.0)\b",
-            r"\b(iQIYI|Netflix|Disney|Amazon)\b",
+            r"\b(1080p|720p|480p|2160p|4K|UHD)\b",
+            r"\b(BluRay|BDRip|DVDRip|WEBRip|WEB-DL|HDTV)\b",
+            r"\b(x264|x265|H\.?264|H\.?265|HEVC)\b",
+            r"\b(AAC|AC3|DTS|FLAC|DDP5\.?1|Atmos)\b",
             r"\[.*?\]",
             r"\(.*?\)",
-            r"@\w+",
             r"-\w+$",
         ]
         for p in patterns:
             name = re.sub(p, " ", name, flags=re.IGNORECASE)
         name = re.sub(r"[.\-_]+", " ", name)
         name = " ".join(name.split())
-        # 太短时回退原名
         return name.strip() or torrent_name
 
+
     def _replace_by_tmdbid(self, tmdbid, title: str, old_hash: str, torrent_name: str = "") -> Tuple[bool, str]:
-        from app.chain.download import DownloadChain
-        from app.chain.media import MediaChain
-        from app.chain.search import SearchChain
-        from app.core.context import Context
-        from app.core.metainfo import MetaInfo
-        from app.schemas.types import MediaType
+        """
+        换种策略（对齐 qboptimizer）：
+        1) 有 tmdbid 则尽量用媒体识别后精确搜
+        2) 失败则用种子标题关键词 search_by_title
+        3) 排除原 hash，按做种数选最佳，download_single
+        """
+        try:
+            from app.chain.download import DownloadChain
+            from app.chain.search import SearchChain
+            from app.chain.media import MediaChain
+            from app.core.context import MediaInfo, Context
+            from app.core.metainfo import MetaInfo
+        except Exception as e:
+            return False, f"导入链路失败: {e}"
 
-        # MediaInfo 兼容多种版本路径
-        MediaInfo = None
-        for import_path in (
-            "app.core.context",
-            "app.domain.context",
-            "app.schemas.context",
-            "app.core.meta",
-        ):
-            try:
-                mod = __import__(import_path, fromlist=["MediaInfo"])
-                MediaInfo = getattr(mod, "MediaInfo", None)
-                if MediaInfo:
-                    break
-            except Exception:
-                continue
-
-        download_chain = DownloadChain()
         search_chain = SearchChain()
+        download_chain = DownloadChain()
         media_chain = MediaChain()
-
-        blacklist = set(self._load_blacklist().keys())
-
+        contexts = []
         mediainfo = None
+
+        # --- 路径1：tmdbid（V2 用 recognize_media，无 get_tmdb_info）---
         if tmdbid:
             try:
-                mediainfo = media_chain.recognize_media(tmdbid=tmdbid, mtype=MediaType.MOVIE)
-                if not mediainfo:
-                    mediainfo = media_chain.recognize_media(tmdbid=tmdbid, mtype=MediaType.TV)
-            except Exception as e:
-                logger.warning(f"{self.plugin_name}: recognize_media 失败: {e}")
-
-        contexts = []
-        if mediainfo:
-            # 兼容不同版本的 search_by_id 签名
-            for kwargs in (
-                {"mediainfo": mediainfo},
-                {"media_info": mediainfo},
-                {},
-            ):
+                tid = int(tmdbid)
+                # 优先带 meta + tmdbid；兼容只传 tmdbid
                 try:
-                    if kwargs:
-                        contexts = search_chain.search_by_id(**kwargs) or []
-                    else:
-                        # 有些版本直接传对象
-                        contexts = search_chain.search_by_id(mediainfo) or []
-                    if contexts:
-                        break
-                except TypeError as e:
-                    logger.debug(f"{self.plugin_name}: search_by_id 签名尝试失败 {kwargs}: {e}")
-                    continue
+                    meta = MetaInfo(title or torrent_name or "")
+                    mediainfo = media_chain.recognize_media(meta=meta, tmdbid=tid)
+                except TypeError:
+                    mediainfo = media_chain.recognize_media(tmdbid=tid)
                 except Exception as e:
-                    logger.warning(f"{self.plugin_name}: search_by_id 失败: {e}")
-                    break
+                    logger.warning(f"{self.plugin_name}: recognize_media(tmdbid) 失败: {e}")
+                    mediainfo = None
+                # 部分版本有 tmdb_info 返回 dict，再包一层
+                if not mediainfo and hasattr(media_chain, "tmdb_info"):
+                    try:
+                        from app.schemas.types import MediaType
+                        info = media_chain.tmdb_info(tmdbid=tid, mtype=None)
+                        if info:
+                            mediainfo = MediaInfo()
+                            # MediaInfo 常见赋值方式因版本而异，尽量稳健
+                            if hasattr(mediainfo, "set_tmdb_info"):
+                                mediainfo.set_tmdb_info(info)
+                            else:
+                                mediainfo.tmdb_id = tid
+                                mediainfo.title = info.get("title") or info.get("name") or title
+                                mediainfo.year = str(info.get("release_date") or info.get("first_air_date") or "")[:4]
+                    except Exception as e:
+                        logger.warning(f"{self.plugin_name}: tmdb_info 回退失败: {e}")
+                if mediainfo:
+                    logger.info(f"{self.plugin_name}: 已用 tmdbid={tid} 识别: {getattr(mediainfo, 'title', '')}")
+                    try:
+                        contexts = search_chain.process(mediainfo=mediainfo) or []
+                    except Exception as e:
+                        logger.warning(f"{self.plugin_name}: SearchChain.process 失败: {e}")
+            except Exception as e:
+                logger.warning(f"{self.plugin_name}: tmdbid 路径失败: {e}")
 
+        # --- 路径2：MetaInfo 识别 ---
+        if not contexts:
+            try:
+                meta = MetaInfo(title or torrent_name)
+                mediainfo = media_chain.recognize_by_meta(meta)
+                if mediainfo:
+                    logger.info(f"{self.plugin_name}: MetaInfo 识别成功: {getattr(mediainfo, 'title', '')}")
+                    contexts = search_chain.process(mediainfo=mediainfo) or []
+            except Exception as e:
+                logger.warning(f"{self.plugin_name}: MetaInfo 路径失败: {e}")
+
+        # --- 路径3：标题关键词搜索（qboptimizer 主路径）---
         if not contexts:
             keyword = self._extract_keyword(torrent_name or title)
-            logger.info(f"{self.plugin_name}: 回退标题搜索: {keyword}")
+            logger.info(f"{self.plugin_name}: 回退标题搜索关键词: {keyword}")
             try:
-                contexts = search_chain.search_by_title(title=keyword) or []
+                for page in range(2):
+                    page_results = search_chain.search_by_title(title=keyword, page=page) or []
+                    if not page_results:
+                        break
+                    contexts.extend(page_results)
             except Exception as e:
-                return False, f"标题搜索失败: {e}"
+                logger.error(f"{self.plugin_name}: search_by_title 失败: {e}")
 
         if not contexts:
-            return False, "无搜索结果"
+            return False, "搜索无结果（tmdbid/标题均无）"
 
-        def _seeders(ctx):
+        # 排除原 hash，按 seeders 选最佳
+        def _seeders(ctx) -> int:
             ti = getattr(ctx, "torrent_info", None)
-            return getattr(ti, "seeders", 0) or 0 if ti else 0
+            if not ti:
+                return 0
+            try:
+                return int(getattr(ti, "seeders", 0) or 0)
+            except Exception:
+                return 0
 
+        blacklist = self._load_blacklist()
+        old_title_key = "title:" + self._norm_title(title or torrent_name or "")
         candidates = []
         for ctx in contexts:
             ti = getattr(ctx, "torrent_info", None)
             if not ti:
                 continue
-            h = (getattr(ti, "info_hash", None) or getattr(ti, "hash", None) or "").lower()
-            # 只排除精确匹配的原 hash / 已黑名单 hash（与最初版本一致）
-            if h and (h == (old_hash or "").lower() or h in blacklist):
+            th = getattr(ti, "info_hash", None) or getattr(ti, "hash", None) or ""
+            th_l = str(th).lower() if th else ""
+            ttitle = getattr(ti, "title", None) or ""
+            tkey = "title:" + self._norm_title(ttitle)
+            if th_l and th_l == (old_hash or "").lower():
+                logger.info(f"{self.plugin_name}: 跳过原 hash: {th_l}")
+                continue
+            if th_l and th_l in blacklist:
+                logger.info(f"{self.plugin_name}: 跳过黑名单 hash: {th_l}")
+                continue
+            if tkey and tkey in blacklist:
+                logger.info(f"{self.plugin_name}: 跳过黑名单标题: {ttitle}")
+                continue
+            if old_title_key and tkey == old_title_key:
+                logger.info(f"{self.plugin_name}: 跳过同名标题: {ttitle}")
                 continue
             candidates.append(ctx)
 
@@ -756,6 +789,7 @@ class ZeroSpeedReplace(_PluginBase):
 
         candidates.sort(key=_seeders, reverse=True)
 
+        # 依次尝试前若干候选，避免第一个实际仍是原种
         last_err = ""
         for idx, chosen in enumerate(candidates[:8], 1):
             ti = chosen.torrent_info
@@ -768,12 +802,9 @@ class ZeroSpeedReplace(_PluginBase):
 
             media_info = getattr(chosen, "media_info", None) or mediainfo
             meta_info = getattr(chosen, "meta_info", None)
-            if not media_info and MediaInfo:
-                try:
-                    media_info = MediaInfo()
-                    media_info.title = ttitle
-                except Exception:
-                    media_info = None
+            if not media_info:
+                media_info = MediaInfo()
+                media_info.title = ttitle
             if not meta_info:
                 try:
                     meta_info = MetaInfo(ttitle)
@@ -796,12 +827,12 @@ class ZeroSpeedReplace(_PluginBase):
                 continue
 
             did = str(download_id).lower()
+            # 若下载器返回的仍是已删/黑名单 hash，删掉并试下一个
             if did == (old_hash or "").lower() or did in blacklist:
                 logger.warning(
                     f"{self.plugin_name}: 候选#{idx} 下载结果仍是黑名单/原种 hash={did}，删除并换下一个"
                 )
-                # 只加 hash 黑名单，不加标题（避免把其他相似资源也屏蔽）
-                self._add_blacklist(torrent_hash=did)
+                self._add_blacklist(torrent_hash=did, title=ttitle)
                 try:
                     service = self._get_downloader_service()
                     if service and service.instance:
@@ -810,14 +841,12 @@ class ZeroSpeedReplace(_PluginBase):
                     logger.warning(f"{self.plugin_name}: 清理重复种失败: {e}")
                 continue
 
+            # 成功且与原种/黑名单不同
             return True, f"已添加下载: {ttitle} (id={download_id})"
 
-        # 搜索/下载失败，调度延迟重试
-        self._schedule_retry(tmdbid, title, old_hash, torrent_name, last_err)
         return False, last_err or "多个候选均失败或均为原种"
 
 
-    # ==================== 搜索失败延迟重试 ====================
     def _retry_path(self):
         return self.get_data_path() / "retry_queue.json"
 
