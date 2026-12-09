@@ -6,7 +6,9 @@
 - 删种优先 qbc.torrents_delete
 - onlyonce 用 BackgroundScheduler date 触发（与 qboptimizer 一致）
 - 周期任务用 get_service + CronTrigger
-- 0.2.8 新增：BDMV 目录式蓝光原盘 无论有无速度，直接删除换种
+- 0.2.9 修复：
+  1. BDMV检测只看真实文件列表（不再用种子名，避免BMDru误判）
+  2. 修复 MediaInfo 导入兼容问题
 """
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,9 +27,9 @@ from app.schemas import NotificationType, ServiceInfo
 
 class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
-    plugin_desc = "下载速度长期为0时自动删种并换种；BDMV原盘无论有无速度均直接删除换种"
+    plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.2.8"
+    plugin_version = "0.2.9"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -48,7 +50,7 @@ class ZeroSpeedReplace(_PluginBase):
     _downloader = None
     _blacklist_hours = 24
     _max_downloaded_mb = 100
-    _bdmv_force_delete = True   # BDMV原盘无论有无速度，直接删除换种
+    _bdmv_force_delete = True   # 真实BDMV目录无论有无速度，直接删除换种
 
     _scheduler = None
     _downloadhis = None
@@ -160,7 +162,7 @@ class ZeroSpeedReplace(_PluginBase):
                             {"component": "VCol", "props": {"cols": 12, "md": 6}, "content": [
                                 {"component": "VSwitch", "props": {
                                     "model": "bdmv_force_delete",
-                                    "label": "BDMV原盘无论有无速度直接删除换种"
+                                    "label": "真实BDMV目录无论有无速度直接删除换种"
                                 }}]},
                         ],
                     },
@@ -186,7 +188,7 @@ class ZeroSpeedReplace(_PluginBase):
                                     "label": "已下载小于(MB)才处理（普通种子）",
                                     "type": "number",
                                     "placeholder": "100，0表示不限制",
-                                    "hint": "普通种子已下载量达到或超过此值则跳过；BDMV不受此限制",
+                                    "hint": "普通种子已下载量达到或超过此值则跳过；真实BDMV不受此限制",
                                     "persistent-hint": True,
                                 }}]},
                         ],
@@ -203,8 +205,8 @@ class ZeroSpeedReplace(_PluginBase):
                         "content": [
                             {"component": "VCol", "props": {"cols": 12}, "content": [
                                 {"component": "VAlert", "props": {
-                                    "type": "warning", "variant": "tonal",
-                                    "text": "【重要】开启「BDMV原盘无论有无速度直接删除换种」后，只要检测到BDMV结构的种子（不论速度、运行时间、已下载量），都会强制删除文件并换种。请谨慎开启，建议先观察日志。",
+                                    "type": "info", "variant": "tonal",
+                                    "text": "BDMV检测已改为【只看文件列表是否真实存在 BDMV/ 目录】，不再用种子名称判断，避免类似 BMDru 的误删。",
                                 }}]},
                         ],
                     },
@@ -344,27 +346,35 @@ class ZeroSpeedReplace(_PluginBase):
         return str(tags)
 
     def _is_bdmv_torrent(self, torrent, downloader_obj) -> bool:
-        """检测是否为 BDMV 目录式蓝光原盘"""
+        """
+        严格检测是否为真实 BDMV 目录结构：
+        只看文件列表里是否存在 BDMV/ 目录，完全不使用种子名称判断
+        （避免 BMDru / BMD 等组名误判）
+        """
         try:
-            name = (getattr(torrent, "name", None) or "").upper()
-            if any(k in name for k in ("BDMV", "BLURAY", "BLU-RAY", "UHD.BD", "BDREMUX", "BDRE")):
-                return True
-
             files = []
             torrent_hash = getattr(torrent, "hash", None) or getattr(torrent, "id", None)
+
+            # 优先用 qBittorrent 原生 API 获取文件列表
             if hasattr(downloader_obj, "qbc") and downloader_obj.qbc and torrent_hash:
                 try:
                     files = downloader_obj.qbc.torrents_files(torrent_hash=torrent_hash) or []
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"{self.plugin_name}: torrents_files 失败: {e}")
+
             if not files:
                 files = getattr(torrent, "files", None) or []
 
+            if not files:
+                # 没有任何文件信息时，不判定为 BDMV，避免误删
+                return False
+
             for f in files:
-                path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "").upper()
-                if "/BDMV/" in path or path.startswith("BDMV/") or "\\BDMV\\" in path:
-                    return True
-                if path.endswith((".M2TS", ".MPL", ".CLPI", ".BDMV", ".MTS")):
+                path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "")
+                path_upper = path.upper().replace("\\", "/")
+                # 必须出现真正的 BDMV 目录
+                if "/BDMV/" in path_upper or path_upper.startswith("BDMV/"):
+                    logger.info(f"{self.plugin_name}: 检测到真实BDMV目录文件: {path}")
                     return True
             return False
         except Exception as e:
@@ -413,7 +423,7 @@ class ZeroSpeedReplace(_PluginBase):
                 if self._process_one(torrent, downloader_obj):
                     processed += 1
             except Exception as e:
-                logger.error(f"{self.plugin_name}: 处理任务异常: {e}")
+                logger.error(f"{self.plugin_name}: 处理任务异常: {e}", exc_info=True)
 
         logger.info(f"{self.plugin_name}: ====== 本轮结束，处理 {processed} 个 ======")
 
@@ -426,13 +436,13 @@ class ZeroSpeedReplace(_PluginBase):
         if self._is_blacklisted(str(torrent_hash)):
             return False
 
-        # 先检测是否为 BDMV
+        # 严格检测是否为真实 BDMV 目录
         is_bdmv = self._is_bdmv_torrent(torrent, downloader_obj)
 
-        # ========== BDMV 特殊逻辑：无论有无速度，直接删除换种 ==========
+        # ========== 真实 BDMV：无论有无速度，直接删除换种 ==========
         if is_bdmv and self._bdmv_force_delete:
             state = self._torrent_state(torrent)
-            # 只处理还在下载/卡顿/元数据中的任务，避免误删已完成做种的
+            # 只处理下载中/卡顿状态，避免误删已完成做种的
             if state not in (
                 "downloading", "stalleddl", "stalled_dl", "pauseddl",
                 "queueddl", "metadl", "checkingdl", "allocating", "downloadingmetadata"
@@ -440,7 +450,6 @@ class ZeroSpeedReplace(_PluginBase):
                 logger.debug(f"{self.plugin_name}: BDMV跳过非下载状态 {name} state={state}")
                 return False
 
-            # 可选：仍然尊重标签过滤
             if self._only_mp_tag and self._mp_tag:
                 tags = self._torrent_tags(torrent)
                 tag_list = [t.strip() for t in tags.replace(";", ",").split(",") if t.strip()]
@@ -450,7 +459,7 @@ class ZeroSpeedReplace(_PluginBase):
             speed_kb = self._torrent_speed_kb(torrent)
             downloaded_mb = self._torrent_downloaded_mb(torrent)
             logger.info(
-                f"{self.plugin_name}: 【BDMV强制删除换种】{name} | state={state} | "
+                f"{self.plugin_name}: 【真实BDMV强制删除换种】{name} | state={state} | "
                 f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | {torrent_hash}"
             )
 
@@ -470,7 +479,7 @@ class ZeroSpeedReplace(_PluginBase):
             self._add_blacklist(torrent_hash=str(torrent_hash), title=name)
 
             msg = (
-                f"【BDMV原盘强制删除换种】{media_title}\n"
+                f"【真实BDMV原盘强制删除换种】{media_title}\n"
                 f"状态:{state} 速度:{speed_kb:.1f}KB/s 已下:{downloaded_mb:.1f}MB\n"
                 f"Hash:{torrent_hash}"
             )
@@ -649,7 +658,22 @@ class ZeroSpeedReplace(_PluginBase):
         from app.core.context import Context
         from app.core.metainfo import MetaInfo
         from app.schemas.types import MediaType
-        from app.schemas.media import MediaInfo
+
+        # MediaInfo 兼容多种版本路径
+        MediaInfo = None
+        for import_path in (
+            "app.core.context",
+            "app.domain.context",
+            "app.schemas.context",
+            "app.core.meta",
+        ):
+            try:
+                mod = __import__(import_path, fromlist=["MediaInfo"])
+                MediaInfo = getattr(mod, "MediaInfo", None)
+                if MediaInfo:
+                    break
+            except Exception:
+                continue
 
         download_chain = DownloadChain()
         search_chain = SearchChain()
@@ -718,9 +742,12 @@ class ZeroSpeedReplace(_PluginBase):
 
             media_info = getattr(chosen, "media_info", None) or mediainfo
             meta_info = getattr(chosen, "meta_info", None)
-            if not media_info:
-                media_info = MediaInfo()
-                media_info.title = ttitle
+            if not media_info and MediaInfo:
+                try:
+                    media_info = MediaInfo()
+                    media_info.title = ttitle
+                except Exception:
+                    media_info = None
             if not meta_info:
                 try:
                     meta_info = MetaInfo(ttitle)
