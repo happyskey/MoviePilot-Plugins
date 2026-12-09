@@ -3,7 +3,7 @@
     "name": "零速撞种换种",
     "description": "下载速度长期为0时自动删种并换种；真实BDMV目录无条件删除换种（忽略运行时间/速度/已下载大小）",
     "labels": "下载,做种",
-    "version": "0.3.3",
+    "version": "0.3.4",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png",
     "author": "community",
     "level": 1,
@@ -23,7 +23,8 @@
       "v0.3.0": "BDMV换种明确为无条件：不考虑最少运行时间、速度、已下载文件大小",
       "v0.3.1": "加强BDMV文件列表检测（兼容更多路径写法 + 蓝光特征文件 + 调试日志）",
       "v0.3.2": "BDMV检测加强：INFO日志打印文件列表 + 更宽松路径匹配 + 提前记录检查过程",
-      "v0.3.3": "回退到已验证可用的 0.2.9 检测逻辑 + 增加 INFO 日志"
+      "v0.3.3": "回退到已验证可用的 0.2.9 检测逻辑 + 增加 INFO 日志",
+      "v0.3.4": "修复换种：search_by_id兼容多签名 + BDMV换种只排除原hash不排除相似标题"
     }
   }
 }
