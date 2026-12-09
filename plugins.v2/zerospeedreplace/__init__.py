@@ -6,9 +6,12 @@
 - 删种优先 qbc.torrents_delete
 - onlyonce 用 BackgroundScheduler date 触发（与 qboptimizer 一致）
 - 周期任务用 get_service + CronTrigger
-- 0.2.9 修复：
+- 0.3.0 修复：
   1. BDMV检测只看真实文件列表（不再用种子名，避免BMDru误判）
   2. 修复 MediaInfo 导入兼容问题
+- 0.3.0 变更：
+  BDMV 触发换种改为无条件——不再受最少运行时间、速度阈值、已下载大小、标签限制，
+  仅保留下载类状态过滤以避免误删已完成做种任务。
 """
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,9 +30,9 @@ from app.schemas import NotificationType, ServiceInfo
 
 class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
-    plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
+    plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种（无条件，不看运行时间/速度/已下载大小/标签）"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.2.9"
+    plugin_version = "0.3.0"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -149,7 +152,7 @@ class ZeroSpeedReplace(_PluginBase):
                         "component": "VRow",
                         "content": [
                             {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [
-                                {"component": "VSwitch", "props": {"model": "only_mp_tag", "label": "仅处理指定标签"}}]},
+                                {"component": "VSwitch", "props": {"model": "only_mp_tag", "label": "仅处理指定标签（普通种子）"}}]},
                             {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [
                                 {"component": "VTextField", "props": {"model": "mp_tag", "label": "标签名", "placeholder": "MOVIEPILOT"}}]},
                             {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [
@@ -162,7 +165,7 @@ class ZeroSpeedReplace(_PluginBase):
                             {"component": "VCol", "props": {"cols": 12, "md": 6}, "content": [
                                 {"component": "VSwitch", "props": {
                                     "model": "bdmv_force_delete",
-                                    "label": "真实BDMV目录无论有无速度直接删除换种"
+                                    "label": "真实BDMV目录无条件删除换种（不看时间/速度/大小/标签）"
                                 }}]},
                         ],
                     },
@@ -170,9 +173,9 @@ class ZeroSpeedReplace(_PluginBase):
                         "component": "VRow",
                         "content": [
                             {"component": "VCol", "props": {"cols": 12, "md": 3}, "content": [
-                                {"component": "VTextField", "props": {"model": "min_runtime_min", "label": "最少运行分钟", "type": "number"}}]},
+                                {"component": "VTextField", "props": {"model": "min_runtime_min", "label": "最少运行分钟（普通种子）", "type": "number"}}]},
                             {"component": "VCol", "props": {"cols": 12, "md": 3}, "content": [
-                                {"component": "VTextField", "props": {"model": "zero_speed_kb", "label": "零速阈值KB/s", "type": "number"}}]},
+                                {"component": "VTextField", "props": {"model": "zero_speed_kb", "label": "零速阈值KB/s（普通种子）", "type": "number"}}]},
                             {"component": "VCol", "props": {"cols": 12, "md": 3}, "content": [
                                 {"component": "VTextField", "props": {"model": "max_per_run", "label": "每轮最多处理", "type": "number"}}]},
                             {"component": "VCol", "props": {"cols": 12, "md": 3}, "content": [
@@ -206,7 +209,7 @@ class ZeroSpeedReplace(_PluginBase):
                             {"component": "VCol", "props": {"cols": 12}, "content": [
                                 {"component": "VAlert", "props": {
                                     "type": "info", "variant": "tonal",
-                                    "text": "BDMV检测已改为【只看文件列表是否真实存在 BDMV/ 目录】，不再用种子名称判断，避免类似 BMDru 的误删。",
+                                    "text": "BDMV检测已改为【只看文件列表是否真实存在 BDMV/ 目录】，不再用种子名称判断，避免类似 BMDru 的误删。真实BDMV触发换种为无条件：不看最少运行时间、速度、已下载大小、标签。",
                                 }}]},
                         ],
                     },
@@ -439,10 +442,10 @@ class ZeroSpeedReplace(_PluginBase):
         # 严格检测是否为真实 BDMV 目录
         is_bdmv = self._is_bdmv_torrent(torrent, downloader_obj)
 
-        # ========== 真实 BDMV：无论有无速度，直接删除换种 ==========
+        # ========== 真实 BDMV：无条件删除换种，不看运行时间/速度/已下载大小/标签 ==========
         if is_bdmv and self._bdmv_force_delete:
             state = self._torrent_state(torrent)
-            # 只处理下载中/卡顿状态，避免误删已完成做种的
+            # 无条件：只要处于可换种的下载类状态即处理（不再限制标签、速度、运行时间、已下载量）
             if state not in (
                 "downloading", "stalleddl", "stalled_dl", "pauseddl",
                 "queueddl", "metadl", "checkingdl", "allocating", "downloadingmetadata"
@@ -450,16 +453,12 @@ class ZeroSpeedReplace(_PluginBase):
                 logger.debug(f"{self.plugin_name}: BDMV跳过非下载状态 {name} state={state}")
                 return False
 
-            if self._only_mp_tag and self._mp_tag:
-                tags = self._torrent_tags(torrent)
-                tag_list = [t.strip() for t in tags.replace(";", ",").split(",") if t.strip()]
-                if self._mp_tag not in tag_list:
-                    return False
+            # 注意：此处不再做 _only_mp_tag 标签过滤，BDMV 无条件处理
 
             speed_kb = self._torrent_speed_kb(torrent)
-            downloaded_mb = self._torrent_downloaded_mb(torrent)
+            downloaded_mb = self._torrent_downloaded_mb(torrent)  # 仅用于日志
             logger.info(
-                f"{self.plugin_name}: 【真实BDMV强制删除换种】{name} | state={state} | "
+                f"{self.plugin_name}: 【真实BDMV无条件删除换种】{name} | state={state} | "
                 f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | {torrent_hash}"
             )
 
@@ -479,7 +478,7 @@ class ZeroSpeedReplace(_PluginBase):
             self._add_blacklist(torrent_hash=str(torrent_hash), title=name)
 
             msg = (
-                f"【真实BDMV原盘强制删除换种】{media_title}\n"
+                f"【真实BDMV原盘无条件删除换种】{media_title}\n"
                 f"状态:{state} 速度:{speed_kb:.1f}KB/s 已下:{downloaded_mb:.1f}MB\n"
                 f"Hash:{torrent_hash}"
             )
@@ -740,49 +739,4 @@ class ZeroSpeedReplace(_PluginBase):
                 f"hash={getattr(ti, 'info_hash', None) or getattr(ti, 'hash', None) or '无'}"
             )
 
-            media_info = getattr(chosen, "media_info", None) or mediainfo
-            meta_info = getattr(chosen, "meta_info", None)
-            if not media_info and MediaInfo:
-                try:
-                    media_info = MediaInfo()
-                    media_info.title = ttitle
-                except Exception:
-                    media_info = None
-            if not meta_info:
-                try:
-                    meta_info = MetaInfo(ttitle)
-                except Exception:
-                    meta_info = None
-
-            context = Context(meta_info=meta_info, media_info=media_info, torrent_info=ti)
-            try:
-                try:
-                    download_id = download_chain.download_single(context=context, username="admin")
-                except TypeError:
-                    download_id = download_chain.download_single(context=context)
-            except Exception as e:
-                last_err = str(e)
-                logger.warning(f"{self.plugin_name}: 候选#{idx} 下载异常: {e}")
-                continue
-
-            if not download_id:
-                last_err = f"download_single 空: {ttitle}"
-                continue
-
-            did = str(download_id).lower()
-            if did == (old_hash or "").lower() or did in blacklist:
-                logger.warning(
-                    f"{self.plugin_name}: 候选#{idx} 下载结果仍是黑名单/原种 hash={did}，删除并换下一个"
-                )
-                self._add_blacklist(torrent_hash=did, title=ttitle)
-                try:
-                    service = self._get_downloader_service()
-                    if service and service.instance:
-                        self._delete_torrent(service.instance, did, ttitle)
-                except Exception as e:
-                    logger.warning(f"{self.plugin_name}: 清理重复种失败: {e}")
-                continue
-
-            return True, f"已添加下载: {ttitle} (id={download_id})"
-
-        return False, last_err or "多个候选均失败或均为原种"
+           
