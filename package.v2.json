@@ -1,13 +1,14 @@
 {
   "ZeroSpeedReplace": {
     "name": "零速撞种换种",
-    "description": "下载速度长期为0时自动删种并换种；BDMV原盘无论有无速度均直接删除换种",
+    "description": "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种",
     "labels": "下载,做种",
-    "version": "0.2.8",
+    "version": "0.2.9",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png",
     "author": "community",
     "level": 1,
     "history": {
+      "v0.2.9": "修复BDMV误判（只看真实文件列表，不再用种子名）+ MediaInfo导入兼容",
       "v0.2.8": "BDMV原盘无论有无速度，强制直接删除文件并换种",
       "v0.2.7": "新增BDMV原盘直接删除换种选项",
       "v0.2.5": "新增已下载小于X MB才删种换种",
