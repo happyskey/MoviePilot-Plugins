@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.4"
+    plugin_version = "0.3.5"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -51,6 +51,7 @@ class ZeroSpeedReplace(_PluginBase):
     _blacklist_hours = 24
     _max_downloaded_mb = 100
     _bdmv_force_delete = True   # 真实BDMV目录无论有无速度，直接删除换种
+    _retry_delays = [30, 60, 120, 300]  # 搜索失败后的重试间隔（秒）
 
     _scheduler = None
     _downloadhis = None
@@ -807,4 +808,87 @@ class ZeroSpeedReplace(_PluginBase):
 
             return True, f"已添加下载: {ttitle} (id={download_id})"
 
+        # 搜索/下载失败，调度延迟重试
+        self._schedule_retry(tmdbid, title, old_hash, torrent_name, last_err)
         return False, last_err or "多个候选均失败或均为原种"
+
+
+    # ==================== 搜索失败延迟重试 ====================
+    def _retry_path(self):
+        return self.get_data_path() / "retry_queue.json"
+
+    def _load_retry_queue(self) -> dict:
+        import json
+        path = self._retry_path()
+        try:
+            if path.exists():
+                return json.loads(path.read_text() or "{}")
+        except Exception as e:
+            logger.debug(f"{self.plugin_name}: 读重试队列失败: {e}")
+        return {}
+
+    def _save_retry_queue(self, data: dict):
+        import json
+        try:
+            path = self._retry_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        except Exception as e:
+            logger.warning(f"{self.plugin_name}: 写重试队列失败: {e}")
+
+    def _schedule_retry(self, tmdbid, title: str, old_hash: str, torrent_name: str, last_err: str):
+        """搜索失败后按 30/60/120/300 秒间隔调度重试"""
+        import time
+        key = (old_hash or title or "").lower()
+        if not key:
+            return
+        queue = self._load_retry_queue()
+        item = queue.get(key, {"count": 0, "tmdbid": tmdbid, "title": title, "old_hash": old_hash, "torrent_name": torrent_name})
+        count = int(item.get("count", 0))
+        if count >= len(self._retry_delays):
+            logger.info(f"{self.plugin_name}: 已达最大重试次数，放弃换种 {title}")
+            queue.pop(key, None)
+            self._save_retry_queue(queue)
+            return
+        delay = self._retry_delays[count]
+        item["count"] = count + 1
+        item["next_ts"] = time.time() + delay
+        queue[key] = item
+        self._save_retry_queue(queue)
+        logger.info(f"{self.plugin_name}: 换种失败({last_err})，{delay}秒后第{count+1}次重试 {title}")
+
+        # 用 BackgroundScheduler 调度一次延迟任务
+        try:
+            if not self._scheduler or not self._scheduler.running:
+                self._scheduler = BackgroundScheduler(timezone=settings.TZ)
+                self._scheduler.start()
+            run_time = datetime.now(tz=pytz.timezone(settings.TZ)) + timedelta(seconds=delay)
+            self._scheduler.add_job(
+                func=self._do_retry,
+                trigger="date",
+                run_date=run_time,
+                args=[key],
+                name=f"retry-{key[:8]}",
+                misfire_grace_time=60,
+            )
+        except Exception as e:
+            logger.warning(f"{self.plugin_name}: 调度重试任务失败: {e}")
+
+    def _do_retry(self, key: str):
+        """执行一次延迟重试"""
+        queue = self._load_retry_queue()
+        item = queue.get(key)
+        if not item:
+            return
+        logger.info(f"{self.plugin_name}: 开始第{item.get('count')}次重试换种 {item.get('title')}")
+        ok, detail = self._replace_by_tmdbid(
+            item.get("tmdbid"),
+            item.get("title") or "",
+            item.get("old_hash") or "",
+            torrent_name=item.get("torrent_name") or "",
+        )
+        logger.info(f"{self.plugin_name}: 重试结果 ok={ok} | {detail}")
+        if ok:
+            queue.pop(key, None)
+            self._save_retry_queue(queue)
+        # 失败时 _replace_by_tmdbid 内部会再次调用 _schedule_retry
