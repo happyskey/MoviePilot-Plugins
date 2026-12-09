@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.1"
+    plugin_version = "0.3.3"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -347,8 +347,9 @@ class ZeroSpeedReplace(_PluginBase):
 
     def _is_bdmv_torrent(self, torrent, downloader_obj) -> bool:
         """
-        检测是否为真实 BDMV 目录结构（只看文件列表，不用种子名）。
-        兼容多种路径写法：BDMV/、/BDMV/、BDMV\\、以及常见蓝光文件特征。
+        严格检测是否为真实 BDMV 目录结构：
+        只看文件列表里是否存在 BDMV/ 目录，完全不使用种子名称判断
+        （避免 BMDru / BMD 等组名误判）
         """
         try:
             files = []
@@ -365,28 +366,21 @@ class ZeroSpeedReplace(_PluginBase):
                 files = getattr(torrent, "files", None) or []
 
             if not files:
-                logger.debug(f"{self.plugin_name}: 无文件列表，跳过 BDMV 检测")
+                logger.info(f"{self.plugin_name}: 无文件列表，无法判定 BDMV")
                 return False
 
-            # 只抽样前 30 个文件打调试日志，避免刷屏
-            sample = []
-            for idx, f in enumerate(files[:30]):
-                path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "")
-                sample.append(path)
-            if sample:
-                logger.debug(f"{self.plugin_name}: 文件列表示例({len(files)}个): {sample}")
+            # 打印示例，方便排查
+            sample = [str(getattr(f, "name", None) or getattr(f, "path", None) or f or "") for f in files[:15]]
+            logger.info(f"{self.plugin_name}: 文件列表示例({len(files)}个): {sample}")
 
             for f in files:
                 path = str(getattr(f, "name", None) or getattr(f, "path", None) or f or "")
-                path_norm = path.upper().replace("\\", "/").replace("//", "/")
-                # 关键特征：路径中出现 BDMV 目录
-                if "BDMV/" in path_norm or path_norm.startswith("BDMV") or "/BDMV" in path_norm:
+                path_upper = path.upper().replace("\\", "/")
+                # 必须出现真正的 BDMV 目录（与 0.2.9 相同）
+                if "/BDMV/" in path_upper or path_upper.startswith("BDMV/"):
                     logger.info(f"{self.plugin_name}: 检测到真实BDMV目录文件: {path}")
                     return True
-                # 补充特征：典型蓝光文件
-                if any(x in path_norm for x in ("/STREAM/", "INDEX.BDMV", "MOVIEOBJECT.BDM", ".M2TS", "/CERTIFICATE/")):
-                    logger.info(f"{self.plugin_name}: 检测到蓝光特征文件，判定为BDMV: {path}")
-                    return True
+            logger.info(f"{self.plugin_name}: 文件列表中未发现 BDMV/ 目录")
             return False
         except Exception as e:
             logger.debug(f"{self.plugin_name}: 检测BDMV失败: {e}")
@@ -445,12 +439,14 @@ class ZeroSpeedReplace(_PluginBase):
             return False
 
         if self._is_blacklisted(str(torrent_hash)):
+            logger.info(f"{self.plugin_name}: 跳过黑名单 {name}")
             return False
 
-        # 严格检测是否为真实 BDMV 目录
+        # 严格检测是否为真实 BDMV 目录（与 0.2.9 相同逻辑）
         is_bdmv = self._is_bdmv_torrent(torrent, downloader_obj)
+        logger.info(f"{self.plugin_name}: 检查任务 {name} | BDMV={is_bdmv}")
 
-        # ========== 真实 BDMV：无条件删除换种（不考虑最少运行时间 / 速度 / 已下载大小） ==========
+        # ========== 真实 BDMV：无论有无速度，直接删除换种 ==========
         if is_bdmv and self._bdmv_force_delete:
             state = self._torrent_state(torrent)
             # 只处理下载中/卡顿状态，避免误删已完成做种的
@@ -467,12 +463,11 @@ class ZeroSpeedReplace(_PluginBase):
                 if self._mp_tag not in tag_list:
                     return False
 
-            # 明确记录：BDMV 忽略运行时间、速度、已下载大小限制
             speed_kb = self._torrent_speed_kb(torrent)
             downloaded_mb = self._torrent_downloaded_mb(torrent)
             logger.info(
                 f"{self.plugin_name}: 【真实BDMV无条件删除换种】{name} | state={state} | "
-                f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | 已忽略运行时间/速度/已下载限制 | {torrent_hash}"
+                f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | {torrent_hash}"
             )
 
             history = None
