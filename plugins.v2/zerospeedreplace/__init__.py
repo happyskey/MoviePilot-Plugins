@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.3"
+    plugin_version = "0.3.4"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -699,10 +699,26 @@ class ZeroSpeedReplace(_PluginBase):
 
         contexts = []
         if mediainfo:
-            try:
-                contexts = search_chain.search_by_id(mediainfo=mediainfo) or []
-            except Exception as e:
-                logger.warning(f"{self.plugin_name}: search_by_id 失败: {e}")
+            # 兼容不同版本的 search_by_id 签名
+            for kwargs in (
+                {"mediainfo": mediainfo},
+                {"media_info": mediainfo},
+                {},
+            ):
+                try:
+                    if kwargs:
+                        contexts = search_chain.search_by_id(**kwargs) or []
+                    else:
+                        # 有些版本直接传对象
+                        contexts = search_chain.search_by_id(mediainfo) or []
+                    if contexts:
+                        break
+                except TypeError as e:
+                    logger.debug(f"{self.plugin_name}: search_by_id 签名尝试失败 {kwargs}: {e}")
+                    continue
+                except Exception as e:
+                    logger.warning(f"{self.plugin_name}: search_by_id 失败: {e}")
+                    break
 
         if not contexts:
             keyword = self._extract_keyword(torrent_name or title)
@@ -726,9 +742,8 @@ class ZeroSpeedReplace(_PluginBase):
                 continue
             h = (getattr(ti, "info_hash", None) or getattr(ti, "hash", None) or "").lower()
             ttitle = getattr(ti, "title", None) or ""
+            # 只排除原 hash 和 hash 黑名单，不排除标题黑名单（BDMV 换种需要允许相似标题）
             if h and (h == (old_hash or "").lower() or h in blacklist):
-                continue
-            if self._norm_title(ttitle) and ("title:" + self._norm_title(ttitle)) in blacklist:
                 continue
             candidates.append(ctx)
 
