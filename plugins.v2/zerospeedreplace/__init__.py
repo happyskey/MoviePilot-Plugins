@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.2.9"
+    plugin_version = "0.3.0"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -439,7 +439,7 @@ class ZeroSpeedReplace(_PluginBase):
         # 严格检测是否为真实 BDMV 目录
         is_bdmv = self._is_bdmv_torrent(torrent, downloader_obj)
 
-        # ========== 真实 BDMV：无论有无速度，直接删除换种 ==========
+        # ========== 真实 BDMV：无条件删除换种（不考虑最少运行时间 / 速度 / 已下载大小） ==========
         if is_bdmv and self._bdmv_force_delete:
             state = self._torrent_state(torrent)
             # 只处理下载中/卡顿状态，避免误删已完成做种的
@@ -456,11 +456,12 @@ class ZeroSpeedReplace(_PluginBase):
                 if self._mp_tag not in tag_list:
                     return False
 
+            # 明确记录：BDMV 忽略运行时间、速度、已下载大小限制
             speed_kb = self._torrent_speed_kb(torrent)
             downloaded_mb = self._torrent_downloaded_mb(torrent)
             logger.info(
-                f"{self.plugin_name}: 【真实BDMV强制删除换种】{name} | state={state} | "
-                f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | {torrent_hash}"
+                f"{self.plugin_name}: 【真实BDMV无条件删除换种】{name} | state={state} | "
+                f"{speed_kb:.1f}KB/s | 已下{downloaded_mb:.1f}MB | 已忽略运行时间/速度/已下载限制 | {torrent_hash}"
             )
 
             history = None
