@@ -29,7 +29,7 @@ class ZeroSpeedReplace(_PluginBase):
     plugin_name = "零速撞种换种"
     plugin_desc = "下载速度长期为0时自动删种并换种；真实BDMV目录结构无论有无速度均直接删除换种"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/download.png"
-    plugin_version = "0.3.5"
+    plugin_version = "0.3.7"
     plugin_author = "community"
     author_url = "https://github.com/jxxghp/MoviePilot-Plugins"
     plugin_config_prefix = "zerospeedreplace_"
@@ -644,19 +644,23 @@ class ZeroSpeedReplace(_PluginBase):
     def _extract_keyword(self, torrent_name: str) -> str:
         import re
         name = torrent_name or ""
+        # 去掉常见技术标签和发布组
         patterns = [
-            r"\b(1080p|720p|480p|2160p|4K|UHD)\b",
-            r"\b(BluRay|BDRip|DVDRip|WEBRip|WEB-DL|HDTV)\b",
-            r"\b(x264|x265|H\.?264|H\.?265|HEVC)\b",
-            r"\b(AAC|AC3|DTS|FLAC|DDP5\.?1|Atmos)\b",
+            r"\b(1080p|720p|480p|2160p|4K|UHD|HDR|DoVi|DV)\b",
+            r"\b(BluRay|BDRip|DVDRip|WEBRip|WEB-DL|WEB|HDTV|Remux)\b",
+            r"\b(x264|x265|H\.?264|H\.?265|HEVC|AVC)\b",
+            r"\b(AAC|AC3|DTS|FLAC|DDP|Atmos|TrueHD|AAC2\.0)\b",
+            r"\b(iQIYI|Netflix|Disney|Amazon)\b",
             r"\[.*?\]",
             r"\(.*?\)",
+            r"@\w+",
             r"-\w+$",
         ]
         for p in patterns:
             name = re.sub(p, " ", name, flags=re.IGNORECASE)
         name = re.sub(r"[.\-_]+", " ", name)
         name = " ".join(name.split())
+        # 太短时回退原名
         return name.strip() or torrent_name
 
     def _replace_by_tmdbid(self, tmdbid, title: str, old_hash: str, torrent_name: str = "") -> Tuple[bool, str]:
@@ -742,8 +746,7 @@ class ZeroSpeedReplace(_PluginBase):
             if not ti:
                 continue
             h = (getattr(ti, "info_hash", None) or getattr(ti, "hash", None) or "").lower()
-            ttitle = getattr(ti, "title", None) or ""
-            # 只排除原 hash 和 hash 黑名单，不排除标题黑名单（BDMV 换种需要允许相似标题）
+            # 只排除精确匹配的原 hash / 已黑名单 hash（与最初版本一致）
             if h and (h == (old_hash or "").lower() or h in blacklist):
                 continue
             candidates.append(ctx)
@@ -797,7 +800,8 @@ class ZeroSpeedReplace(_PluginBase):
                 logger.warning(
                     f"{self.plugin_name}: 候选#{idx} 下载结果仍是黑名单/原种 hash={did}，删除并换下一个"
                 )
-                self._add_blacklist(torrent_hash=did, title=ttitle)
+                # 只加 hash 黑名单，不加标题（避免把其他相似资源也屏蔽）
+                self._add_blacklist(torrent_hash=did)
                 try:
                     service = self._get_downloader_service()
                     if service and service.instance:
