@@ -8,7 +8,7 @@
     "author": "community",
     "level": 1,
     "history": {
-      "v0.3.8": "换种搜索逻辑回退到原始0.2.6版本（search_chain.process + 分页标题搜索）"
+      "v0.3.8": "换种搜索逻辑回退到原始0.2.6版本（search_chain.process + 分页标题搜索）",
       "v0.3.7": "换种回退到最初逻辑：只排除精确hash，下载后不再加标题黑名单",
       "v0.3.6": "优化换种：无hash候选做标题相似度过滤 + 更干净的搜索关键词",
       "v0.3.5": "搜索失败后按 30s/60s/120s/300s 延迟重试换种",
@@ -28,10 +28,10 @@
       "v0.2.0": "对齐 leG09 qboptimizer：get_torrents+stalledDL、qbc删种、onlyonce用BackgroundScheduler",
       "v0.1.3": "增加立即运行一次",
       "v0.1.2": "改用 get_service 调度",
-      "v0.1.0": "最小可安装版",
+      "v0.1.0": "最小可安装版"
     }
   },
-    "CustomHosts": {
+  "CustomHosts": {
     "name": "自定义Hosts",
     "description": "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。",
     "labels": "系统",
