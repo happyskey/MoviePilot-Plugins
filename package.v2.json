@@ -31,15 +31,16 @@
       "v0.1.0": "最小可安装版"
     }
   },
-  "CustomHosts": {
-    "name": "自定义Hosts",
+  "MyHosts": {
+    "name": "MyHosts",
     "description": "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。",
     "labels": "系统",
-    "version": "1.2.0",
-    "icon": "customhosts.png",
+    "version": "1.3.0",
+    "icon": "myhosts.png",
     "author": "happyskey",
     "level": 1,
     "history": {
+      "v1.3.0": "插件更名为 MyHosts（插件 ID MyHosts，目录 myhosts，图标 myhosts.png），兼容清理旧版 CustomHosts 托管区块。",
       "v1.2.0": "新增「检查更新间隔（小时）」配置，可按需设置每 X 小时同步一次（默认 6 小时，可填 1~168），保存后按新间隔重新计时。",
       "v1.1.0": "在手动 hosts 基础上新增在线订阅：Web 代理域名、代理测速、IPv4 / IPv6 / 额外列表地址、写入 IPv6 记录与定时同步。"
     }
