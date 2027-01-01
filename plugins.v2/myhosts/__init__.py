@@ -70,7 +70,7 @@ class MyHosts(_PluginBase):
     plugin_name = "MyHosts"
     plugin_desc = "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。"
     plugin_icon = "myhosts.png"
-    plugin_version = "1.4.0"
+    plugin_version = "1.5.0"
     plugin_author = "happyskey"
     plugin_config_prefix = "myhosts_"
     plugin_order = 100
@@ -102,6 +102,13 @@ class MyHosts(_PluginBase):
         """读取插件配置并初始化运行状态。"""
         self.stop_service()
         config = config or {}
+
+        # proxy_items 是配置页下拉的显示数据（UI 内部字段），不参与持久化，
+        # 否则旧标签会被存储并在下次打开时覆盖实时生成的测速标签。
+        if "proxy_items" in config:
+            config = {k: v for k, v in config.items() if k != "proxy_items"}
+            with self._sync_lock:
+                self.update_config(dict(config))
 
         self._enabled = bool(config.get("enabled"))
         self._online_enabled = bool(config.get("online_enabled", True))
@@ -179,9 +186,15 @@ class MyHosts(_PluginBase):
         except Exception as err:
             logger.error(f"MyHosts：Web 代理测速失败：{err}")
             message = f"测速失败：{err}"
-            return {"success": False, "message": message, "text": message, "fastest": "", "results": {}}
+            return {
+                "success": False, "message": message, "text": message,
+                "fastest": "", "results": {}, "items": self._proxy_items(),
+            }
         text, fastest = self._format_speed_report(results)
-        return {"success": True, "text": text, "fastest": fastest, "results": results}
+        return {
+            "success": True, "text": text, "fastest": fastest,
+            "results": results, "items": self._proxy_items(),
+        }
 
     # ------------------------------------------------------------------
     # 配置页与详情页
@@ -245,6 +258,7 @@ class MyHosts(_PluginBase):
             "  const res = await api.get('/plugin/MyHosts/speedtest');"
             "  if (res && res.success) {"
             "   model.speed_status = res.text || '测速完成';"
+            "   if (Array.isArray(res.items) && res.items.length) { model.proxy_items = res.items; }"
             "   const cur = model.proxy_domain || 'direct';"
             "   const curInfo = res.results ? res.results[cur] : null;"
             "   if (res.fastest && (!curInfo || !curInfo.ok)) { model.proxy_domain = res.fastest; }"
@@ -336,11 +350,12 @@ class MyHosts(_PluginBase):
                             "props": {
                                 "model": "proxy_domain",
                                 "label": "Web 代理域名",
-                                "items": self._proxy_items(),
+                                "items": "proxy_items",
                                 "clearable": False,
                                 "hint": (
                                     "拼接在 IPv4 / IPv6 / 额外列表地址前的镜像前缀，选择「直连」表示不添加前缀。"
                                     "拉取失败时会按顺序自动测试其余地址，可用的会写回此处作为下次默认。"
+                                    "点击下方「测试 Web 代理速度」后，各地址的测速结果会即时刷新到本下拉列表中。"
                                     f"（当前插件 v{self.plugin_version}）"
                                 ),
                                 "persistent-hint": True,
@@ -489,6 +504,7 @@ class MyHosts(_PluginBase):
             "write_ipv6": True,
             "update_hours": DEFAULT_UPDATE_HOURS,
             "speed_status": "",
+            "proxy_items": self._proxy_items(),
             "manual_hosts": "",
         }
         return form, default_config
@@ -873,6 +889,7 @@ class MyHosts(_PluginBase):
         """将可用的代理前缀写回持久化配置，作为下次默认。"""
         with self._sync_lock:
             config = dict(self.get_config() or {})
+            config.pop("proxy_items", None)
             config["proxy_domain"] = prefix or DIRECT_VALUE
             self.update_config(config)
 
@@ -882,6 +899,7 @@ class MyHosts(_PluginBase):
             self._test_speed = False
             config = dict(self.get_config() or {})
             if config.get("test_speed"):
+                config.pop("proxy_items", None)
                 config["test_speed"] = False
                 self.update_config(config)
 
