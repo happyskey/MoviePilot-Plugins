@@ -30,7 +30,7 @@
       "v0.1.2": "改用 get_service 调度",
       "v0.1.0": "最小可安装版",
     }
-  }
+  },
     "CustomHosts": {
     "name": "自定义Hosts",
     "description": "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。",
