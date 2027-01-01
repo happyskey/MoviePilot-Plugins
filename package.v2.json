@@ -33,13 +33,14 @@
   },
   "MyHosts": {
     "name": "MyHosts",
-    "description": "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。",
+    "description": "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts，并自动同步可用代理到 GITHUB_PROXY。",
     "labels": "系统",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "icon": "myhosts.png",
     "author": "happyskey",
     "level": 1,
     "history": {
+      "v1.7.0": "新增「同步写入 GITHUB_PROXY」：测速或同步确认 Web 代理可用后，自动写入 config/app.env 的 GITHUB_PROXY（直连时清空），并同步宿主内存配置立即生效。",
       "v1.6.0": "配置页精简：删除「错误 hosts」模块与「测速结果」框，测速按钮并入「Web 代理域名」同行末尾，手动 hosts 默认 4 行，检查更新间隔默认 2 小时。",
       "v1.5.0": "配置页测速结果实时刷新到 Web 代理下拉列表（全部 6 个地址都带测速标签，无需保存/重开页面）；内置代理地址调整为 6 个并区分失败原因。",
       "v1.4.0": "配置页内直接测速：新增「测试 Web 代理速度」按钮（插件 API /speedtest，登录态鉴权），无需保存或关闭页面，结果就地显示；当前代理不通时自动切换到最快可用地址。内置代理地址调整为 6 个并区分失败原因。",
