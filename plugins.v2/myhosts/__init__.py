@@ -78,7 +78,7 @@ class MyHosts(_PluginBase):
     plugin_name = "MyHosts"
     plugin_desc = "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts，并同步可用代理到 GITHUB_PROXY。"
     plugin_icon = "myhosts.png"
-    plugin_version = "1.7.0"
+    plugin_version = "1.8.0"
     plugin_author = "happyskey"
     plugin_config_prefix = "myhosts_"
     plugin_order = 100
@@ -267,7 +267,8 @@ class MyHosts(_PluginBase):
             "   if (Array.isArray(res.items) && res.items.length) { model.proxy_items = res.items; }"
             "   const cur = model.proxy_domain || 'direct';"
             "   const curInfo = res.results ? res.results[cur] : null;"
-            "   if (res.fastest && (!curInfo || !curInfo.ok)) { model.proxy_domain = res.fastest; }"
+            "   if (res.fastest) { if (!curInfo || !curInfo.ok) { model.proxy_domain = res.fastest; } }"
+            "   else { model.proxy_domain = 'direct'; }"
             "  } else {"
             "   model.speed_color = 'error';"
             "   model.speed_icon = 'mdi-alert-circle-outline';"
@@ -402,7 +403,7 @@ class MyHosts(_PluginBase):
                         ),
                         self._switch(
                             "github_proxy_auto", "同步写入 GITHUB_PROXY",
-                            "把检测可用的 Web 代理写入 config/app.env 的 GITHUB_PROXY，直连时清空。",
+                            "把检测可用的 Web 代理写入 config/app.env 的 GITHUB_PROXY，直连或全部不通时清空。",
                         ),
                     ]),
                 ],
@@ -1047,8 +1048,8 @@ class MyHosts(_PluginBase):
             logger.debug(f"MyHosts：{GITHUB_PROXY_KEY} 无需修改：{message}")
         return record
 
-    def _pick_github_proxy(self, results: Dict[str, Dict[str, Any]]) -> Optional[str]:
-        """从测速结果中选出应写入 GITHUB_PROXY 的代理：当前代理可用则沿用，否则取最快；None 表示不改动。"""
+    def _pick_github_proxy(self, results: Dict[str, Dict[str, Any]]) -> str:
+        """从测速结果中选出应写入 GITHUB_PROXY 的代理：当前代理可用则沿用，否则取最快；全部不可用返回空（默认直连）。"""
         current = self._proxy_domain
         if current:
             info = results.get(current)
@@ -1059,10 +1060,17 @@ class MyHosts(_PluginBase):
             for prefix, info in results.items()
             if isinstance(info, dict) and info.get("ok")
         )
-        if reachable:
-            return reachable[0][1]
-        # 当前为直连且没有可用代理时，清空 GITHUB_PROXY；当前代理只是暂时全挂则保持原值
-        return "" if not current else None
+        return reachable[0][1] if reachable else ""
+
+    def _fallback_to_direct(self) -> None:
+        """所有 Web 代理均不可用时切回直连（持久化）并清空 GITHUB_PROXY。"""
+        if not self._enabled:
+            return
+        if self._proxy_domain:
+            logger.info("MyHosts：所有 Web 代理均不可用，已切换为直连")
+            self._proxy_domain = ""
+            self._persist_proxy_domain("")
+        self._publish_github_proxy("")
 
     # ------------------------------------------------------------------
     # hosts 解析与校验
@@ -1201,6 +1209,10 @@ class MyHosts(_PluginBase):
             if prefix and prefix not in candidates:
                 candidates.append(prefix)
 
+        # 兜底直连：所有代理都不通时按直连拉取
+        if "" not in candidates:
+            candidates.append("")
+
         failures: List[str] = []
         for prefix in candidates:
             label = prefix or "直连"
@@ -1272,8 +1284,10 @@ class MyHosts(_PluginBase):
         self.save_data("proxy_speed", results)
         logger.info(f"MyHosts：Web 代理测速完成：{results}")
         picked = self._pick_github_proxy(results)
-        if picked is not None:
+        if picked:
             self._publish_github_proxy(picked)
+        else:
+            self._fallback_to_direct()
         return results
 
     def _speed_line(self, prefix: str, info: Dict[str, Any]) -> str:
@@ -1394,8 +1408,10 @@ class MyHosts(_PluginBase):
                         "message": str(err),
                     })
 
-            # 所有在线来源均失败时保留现有 hosts，避免误删仍可用的记录
+            # 所有在线来源均失败时保留现有 hosts，避免误删仍可用的记录；
+            # 同时按规则默认直连（切回 direct）并清空 GITHUB_PROXY
             if online_attempted and online_succeeded == 0:
+                self._fallback_to_direct()
                 self._save_failure_status(
                     "在线订阅列表全部拉取失败，已保留现有 hosts 不变",
                     errors=manual_errors,
