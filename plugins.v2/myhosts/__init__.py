@@ -48,7 +48,7 @@ DEFAULT_IPV6_URL = "https://raw.githubusercontent.com/hizml/CheckTMDB/refs/heads
 DEFAULT_EXTRA_URL = "https://raw.githubusercontent.com/maxiaof/github-hosts/master/hosts"
 
 # 默认同步周期（小时）
-DEFAULT_UPDATE_HOURS = 6
+DEFAULT_UPDATE_HOURS = 2
 # 同步周期允许范围（小时）
 MIN_UPDATE_HOURS = 1
 MAX_UPDATE_HOURS = 168
@@ -56,6 +56,8 @@ MAX_UPDATE_HOURS = 168
 FETCH_TIMEOUT = 15
 # 单个代理测速超时（秒）
 SPEED_TIMEOUT = 5
+# 仅用于配置页渲染的 UI 字段，不参与持久化
+UI_ONLY_CONFIG_KEYS = ("proxy_items", "speed_status", "speed_running", "speed_color", "speed_icon")
 
 # 合法主机名正则（允许下划线，兼容部分自定义记录）
 _HOSTNAME_RE = re.compile(
@@ -70,7 +72,7 @@ class MyHosts(_PluginBase):
     plugin_name = "MyHosts"
     plugin_desc = "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。"
     plugin_icon = "myhosts.png"
-    plugin_version = "1.5.0"
+    plugin_version = "1.6.0"
     plugin_author = "happyskey"
     plugin_config_prefix = "myhosts_"
     plugin_order = 100
@@ -103,10 +105,9 @@ class MyHosts(_PluginBase):
         self.stop_service()
         config = config or {}
 
-        # proxy_items 是配置页下拉的显示数据（UI 内部字段），不参与持久化，
-        # 否则旧标签会被存储并在下次打开时覆盖实时生成的测速标签。
-        if "proxy_items" in config:
-            config = {k: v for k, v in config.items() if k != "proxy_items"}
+        # 配置页渲染用的 UI 字段不参与持久化，否则旧显示状态会被存储并覆盖实时数据。
+        if any(key in config for key in UI_ONLY_CONFIG_KEYS):
+            config = self._strip_ui_config(config)
             with self._sync_lock:
                 self.update_config(dict(config))
 
@@ -148,7 +149,7 @@ class MyHosts(_PluginBase):
         return self._enabled
 
     def get_service(self) -> List[Dict[str, Any]]:
-        """注册定时同步服务：启用后按配置的间隔（默认每 6 小时）同步一次 hosts。"""
+        """注册定时同步服务：启用后按配置的间隔（默认每 2 小时）同步一次 hosts。"""
         if not self._enabled:
             return []
         return [{
@@ -201,17 +202,13 @@ class MyHosts(_PluginBase):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _switch(model: str, label: str, hint: str) -> Dict[str, Any]:
-        """构造带常显说明文字的开关组件。"""
-        return {
-            "component": "VSwitch",
-            "props": {
-                "model": model,
-                "label": label,
-                "hint": hint,
-                "persistent-hint": True,
-            },
-        }
+    def _switch(model: str, label: str, hint: str = "") -> Dict[str, Any]:
+        """构造开关组件；传入 hint 时附带常显说明文字。"""
+        props: Dict[str, Any] = {"model": model, "label": label}
+        if hint:
+            props["hint"] = hint
+            props["persistent-hint"] = True
+        return {"component": "VSwitch", "props": props}
 
     @staticmethod
     def _field_row(field: Dict[str, Any], last: bool = False) -> Dict[str, Any]:
@@ -246,62 +243,54 @@ class MyHosts(_PluginBase):
 
     @staticmethod
     def _speed_test_button() -> Dict[str, Any]:
-        """构造配置页内直接测速的按钮：调用插件 API 并就地回显结果。"""
+        """构造配置页的测速按钮：点击后调用插件 API，结果直接刷新到「Web 代理域名」下拉选项。"""
         onclick = (
             "async (e) => {"
             " if (window.__myHostsSpeedRunning) { return; }"
             " window.__myHostsSpeedRunning = true;"
+            " model.speed_running = true;"
             " try {"
-            "  model.speed_status = '正在测试 Web 代理地址，请稍候（最长约 5 秒）…';"
             "  const api = window.MoviePilotAPI;"
             "  if (!api) { throw new Error('请求客户端不可用，请刷新页面重试'); }"
             "  const res = await api.get('/plugin/MyHosts/speedtest');"
             "  if (res && res.success) {"
-            "   model.speed_status = res.text || '测速完成';"
             "   if (Array.isArray(res.items) && res.items.length) { model.proxy_items = res.items; }"
             "   const cur = model.proxy_domain || 'direct';"
             "   const curInfo = res.results ? res.results[cur] : null;"
             "   if (res.fastest && (!curInfo || !curInfo.ok)) { model.proxy_domain = res.fastest; }"
             "  } else {"
-            "   model.speed_status = (res && (res.message || res.text)) || '测速失败';"
+            "   model.speed_color = 'error';"
+            "   model.speed_icon = 'mdi-alert-circle-outline';"
+            "   console.error('MyHosts 测速失败：', res && (res.message || res.text));"
+            "   setTimeout(() => { model.speed_color = 'primary'; model.speed_icon = 'mdi-speedometer'; }, 3000);"
             "  }"
             " } catch (err) {"
-            "  model.speed_status = '测速失败：' + ((err && err.message) || err);"
+            "  model.speed_color = 'error';"
+            "  model.speed_icon = 'mdi-alert-circle-outline';"
+            "  console.error('MyHosts 测速失败：', err);"
+            "  setTimeout(() => { model.speed_color = 'primary'; model.speed_icon = 'mdi-speedometer'; }, 3000);"
             " } finally {"
+            "  model.speed_running = false;"
             "  window.__myHostsSpeedRunning = false;"
             " }"
             "}"
         )
         return {
-            "component": "div",
-            "props": {"class": "d-flex align-center flex-wrap ga-3"},
-            "content": [
-                {
-                    "component": "VBtn",
-                    "props": {
-                        "color": "primary",
-                        "variant": "tonal",
-                        "size": "small",
-                        "prepend-icon": "mdi-speedometer",
-                        "text": "测试 Web 代理速度",
-                        "onClick": onclick,
-                    },
-                },
-                {
-                    "component": "span",
-                    "props": {"class": "text-caption text-medium-emphasis"},
-                    "text": (
-                        f"在当前页面直接测速 {len(PROXY_PRESETS)} 个代理地址，无需保存；"
-                        "当前所选代理不可用时会自动切换到最快可用地址，点击底部保存后生效。"
-                    ),
-                },
-            ],
+            "component": "VBtn",
+            "props": {
+                "color": "speed_color",
+                "variant": "tonal",
+                "prepend-icon": "speed_icon",
+                "loading": "speed_running",
+                "height": 48,
+                "onClick": onclick,
+            },
+            "text": "测试 Web 代理速度",
         }
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
         """返回插件配置页 JSON 与默认配置模型。"""
         status = self.get_data("status") or {}
-        error_text = "\n".join(status.get("errors") or [])
 
         alert_type = "info"
         if self._enabled:
@@ -346,37 +335,26 @@ class MyHosts(_PluginBase):
                             },
                         },
                         {
-                            "component": "VCombobox",
-                            "props": {
-                                "model": "proxy_domain",
-                                "label": "Web 代理域名",
-                                "items": "proxy_items",
-                                "clearable": False,
-                                "hint": (
-                                    "拼接在 IPv4 / IPv6 / 额外列表地址前的镜像前缀，选择「直连」表示不添加前缀。"
-                                    "拉取失败时会按顺序自动测试其余地址，可用的会写回此处作为下次默认。"
-                                    "点击下方「测试 Web 代理速度」后，各地址的测速结果会即时刷新到本下拉列表中。"
-                                    f"（当前插件 v{self.plugin_version}）"
-                                ),
-                                "persistent-hint": True,
-                            },
-                        },
-                        self._speed_test_button(),
-                        {
-                            "component": "VTextarea",
-                            "props": {
-                                "model": "speed_status",
-                                "label": "测速结果",
-                                "readonly": True,
-                                "rows": 3,
-                                "auto-grow": True,
-                                "hide-details": True,
-                                "placeholder": (
-                                    f"点击上方按钮立即测试 {len(PROXY_PRESETS)} 个 Web 代理地址的连通性与延迟，"
-                                    "结果直接显示在这里，无需保存或关闭页面。"
-                                ),
-                                "style": {"fontFamily": "ui-monospace, SFMono-Regular, Consolas, monospace"},
-                            },
+                            "component": "div",
+                            "props": {"class": "d-flex flex-wrap align-center ga-3"},
+                            "content": [
+                                {
+                                    "component": "div",
+                                    "props": {"class": "flex-grow-1", "style": {"minWidth": "240px"}},
+                                    "content": [{
+                                        "component": "VCombobox",
+                                        "props": {
+                                            "model": "proxy_domain",
+                                            "label": "Web 代理域名",
+                                            "items": "proxy_items",
+                                            "clearable": False,
+                                            "density": "comfortable",
+                                            "hide-details": True,
+                                        },
+                                    }],
+                                },
+                                self._speed_test_button(),
+                            ],
                         },
                         {
                             "component": "VTextField",
@@ -404,11 +382,7 @@ class MyHosts(_PluginBase):
                                 "model": "extra_url",
                                 "label": "额外列表地址（可选）",
                                 "clearable": True,
-                                "hint": (
-                                    "额外的 hosts 列表原始地址（不含代理前缀），格式与 IPv4 / IPv6 列表相同；"
-                                    "默认填入 github-hosts 项目地址，可替换为任意自建地址，留空表示不拉取。"
-                                    "拉取成功后只写入其中的 IPv4 记录，不受「写入 IPv6 记录」开关影响。"
-                                ),
+                                "hint": "额外的 hosts 列表原始地址（不含代理前缀）",
                                 "persistent-hint": True,
                             },
                         },
@@ -437,23 +411,11 @@ class MyHosts(_PluginBase):
                             "props": {
                                 "model": "manual_hosts",
                                 "label": "自定义 hosts",
-                                "rows": 8,
-                                "auto-grow": True,
+                                "rows": 4,
+                                "auto-grow": False,
                                 "placeholder": "99.86.229.92 tmdb.org\n3.168.73.16 api.tmdb.org",
                                 "hint": "每行一条，格式 ip host（中间用空格分隔）；与在线订阅的记录合并写入 hosts，同一域名以手动填写的内容为准。",
                                 "persistent-hint": True,
-                                "style": {"fontFamily": "ui-monospace, SFMono-Regular, Consolas, monospace"},
-                            },
-                        },
-                        {
-                            "component": "VTextarea",
-                            "props": {
-                                "label": "错误 hosts",
-                                "modelValue": error_text,
-                                "readonly": True,
-                                "rows": 2,
-                                "auto-grow": True,
-                                "placeholder": "未发现格式错误的行",
                                 "style": {"fontFamily": "ui-monospace, SFMono-Regular, Consolas, monospace"},
                             },
                         },
@@ -484,10 +446,7 @@ class MyHosts(_PluginBase):
                         "text": self._status_summary(status),
                     },
                 },
-                self._field_row(self._switch(
-                    "enabled", "启用插件",
-                    f"关闭后不修改 hosts 文件；重新开启并保存后会立即同步一次，之后由计划任务每 {self._update_hours} 小时自动同步。",
-                )),
+                self._field_row(self._switch("enabled", "启用插件")),
                 online_card,
                 manual_card,
             ],
@@ -503,7 +462,9 @@ class MyHosts(_PluginBase):
             "extra_url": DEFAULT_EXTRA_URL,
             "write_ipv6": True,
             "update_hours": DEFAULT_UPDATE_HOURS,
-            "speed_status": "",
+            "speed_running": False,
+            "speed_color": "primary",
+            "speed_icon": "mdi-speedometer",
             "proxy_items": self._proxy_items(),
             "manual_hosts": "",
         }
@@ -885,11 +846,15 @@ class MyHosts(_PluginBase):
             items.append({"title": current, "value": current})
         return items
 
+    @staticmethod
+    def _strip_ui_config(config: Dict[str, Any]) -> Dict[str, Any]:
+        """剔除仅用于配置页渲染的 UI 字段，避免写入持久化配置。"""
+        return {k: v for k, v in dict(config or {}).items() if k not in UI_ONLY_CONFIG_KEYS}
+
     def _persist_proxy_domain(self, prefix: str) -> None:
         """将可用的代理前缀写回持久化配置，作为下次默认。"""
         with self._sync_lock:
-            config = dict(self.get_config() or {})
-            config.pop("proxy_items", None)
+            config = self._strip_ui_config(self.get_config() or {})
             config["proxy_domain"] = prefix or DIRECT_VALUE
             self.update_config(config)
 
@@ -897,9 +862,8 @@ class MyHosts(_PluginBase):
         """将持久化配置中的测速开关复位为关闭。"""
         with self._sync_lock:
             self._test_speed = False
-            config = dict(self.get_config() or {})
+            config = self._strip_ui_config(self.get_config() or {})
             if config.get("test_speed"):
-                config.pop("proxy_items", None)
                 config["test_speed"] = False
                 self.update_config(config)
 
