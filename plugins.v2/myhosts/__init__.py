@@ -2,12 +2,13 @@
 MoviePilot V2 插件：MyHosts
 
 手动维护与在线订阅 hosts 列表，支持 Web 代理镜像、代理测速、IPv4 / IPv6 / 额外列表地址，
-定时合并后写入容器 /etc/hosts。
+定时合并后写入容器 /etc/hosts，并把检测可用的 Web 代理同步写入 config/app.env 的 GITHUB_PROXY。
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import threading
 import time
@@ -58,6 +59,11 @@ FETCH_TIMEOUT = 15
 SPEED_TIMEOUT = 5
 # 仅用于配置页渲染的 UI 字段，不参与持久化
 UI_ONLY_CONFIG_KEYS = ("proxy_items", "speed_status", "speed_running", "speed_color", "speed_icon")
+# MoviePilot 配置文件与 GITHUB_PROXY 环境变量键名
+APP_ENV_FILENAME = "app.env"
+GITHUB_PROXY_KEY = "GITHUB_PROXY"
+# app.env 写入锁，避免测速与同步并发写文件
+_APP_ENV_LOCK = threading.Lock()
 
 # 合法主机名正则（允许下划线，兼容部分自定义记录）
 _HOSTNAME_RE = re.compile(
@@ -70,9 +76,9 @@ class MyHosts(_PluginBase):
     """MyHosts 插件：手动 + 在线订阅 hosts 并写入容器 /etc/hosts。"""
 
     plugin_name = "MyHosts"
-    plugin_desc = "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts。"
+    plugin_desc = "手动或在线订阅 hosts 列表，支持 Web 代理镜像自动测速与定时更新，写入容器 /etc/hosts，并同步可用代理到 GITHUB_PROXY。"
     plugin_icon = "myhosts.png"
-    plugin_version = "1.6.0"
+    plugin_version = "1.7.0"
     plugin_author = "happyskey"
     plugin_config_prefix = "myhosts_"
     plugin_order = 100
@@ -88,6 +94,7 @@ class MyHosts(_PluginBase):
     _ipv6_url = ""
     _extra_url = ""
     _write_ipv6 = True
+    _github_proxy_auto = True
     _update_hours = DEFAULT_UPDATE_HOURS
     _manual_hosts = ""
 
@@ -95,6 +102,8 @@ class MyHosts(_PluginBase):
     _sync_lock = threading.RLock()
     # hosts 文件路径，便于测试时覆盖
     _hosts_path = HOSTS_PATH
+    # app.env 路径，便于测试时覆盖；None 时按宿主配置目录自动解析
+    _app_env_path: Optional[Path] = None
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -119,6 +128,7 @@ class MyHosts(_PluginBase):
         self._ipv6_url = str(config.get("ipv6_url") or "").strip()
         self._extra_url = str(config.get("extra_url") or "").strip()
         self._write_ipv6 = bool(config.get("write_ipv6", True))
+        self._github_proxy_auto = bool(config.get("github_proxy_auto", True))
         self._update_hours = self._normalize_hours(config.get("update_hours"))
         self._manual_hosts = str(config.get("manual_hosts") or "")
 
@@ -390,6 +400,10 @@ class MyHosts(_PluginBase):
                             "write_ipv6", "写入 IPv6 记录",
                             "IPv6 列表里的记录同时写入 hosts；如果容器 / 宿主机没有 IPv6 网络，建议关闭。",
                         ),
+                        self._switch(
+                            "github_proxy_auto", "同步写入 GITHUB_PROXY",
+                            "把检测可用的 Web 代理写入 config/app.env 的 GITHUB_PROXY，直连时清空。",
+                        ),
                     ]),
                 ],
             }],
@@ -461,6 +475,7 @@ class MyHosts(_PluginBase):
             "ipv6_url": DEFAULT_IPV6_URL,
             "extra_url": DEFAULT_EXTRA_URL,
             "write_ipv6": True,
+            "github_proxy_auto": True,
             "update_hours": DEFAULT_UPDATE_HOURS,
             "speed_running": False,
             "speed_color": "primary",
@@ -493,11 +508,21 @@ class MyHosts(_PluginBase):
         last_sync = status.get("time") or "尚未执行"
         if status.get("time"):
             last_sync += "（成功）" if status.get("success") else "（失败）"
-        summary_text = " · ".join([
+        gproxy = self.get_data("github_proxy") or {}
+        gproxy_text = ""
+        if isinstance(gproxy, dict) and "value" in gproxy:
+            value = str(gproxy.get("value") or "")
+            gproxy_text = value if value else "直连（已清空）"
+            if not gproxy.get("success", True):
+                gproxy_text += "（写入失败）"
+        summary_parts = [
             f"上次同步：{last_sync}",
             f"当前写入：{status.get('total', 0)} 条（在线 {status.get('online', 0)} · 手动 {status.get('manual', 0)}）",
             f"自动更新：每 {self._update_hours} 小时（计划任务）",
-        ])
+        ]
+        if gproxy_text:
+            summary_parts.append(f"GITHUB_PROXY：{gproxy_text}")
+        summary_text = " · ".join(summary_parts)
         status_content: List[Dict[str, Any]] = [
             {
                 "component": "div",
@@ -826,6 +851,13 @@ class MyHosts(_PluginBase):
         message = str(status.get("message") or "").strip()
         if message:
             text += f" · {message}"
+        gproxy = self.get_data("github_proxy") or {}
+        if isinstance(gproxy, dict) and "value" in gproxy:
+            value = str(gproxy.get("value") or "")
+            label = value if value else "直连（已清空）"
+            if not gproxy.get("success", True):
+                label += "（写入失败）"
+            text += f" · GITHUB_PROXY：{label}"
         return text
 
     def _proxy_items(self) -> List[Dict[str, str]]:
@@ -866,6 +898,171 @@ class MyHosts(_PluginBase):
             if config.get("test_speed"):
                 config["test_speed"] = False
                 self.update_config(config)
+
+    # ------------------------------------------------------------------
+    # GITHUB_PROXY 同步（写入 config/app.env）
+    # ------------------------------------------------------------------
+
+    def _resolve_app_env_path(self) -> Path:
+        """定位 MoviePilot 的 app.env：优先宿主配置目录，其次按容器 / 本地约定回退。"""
+        if self._app_env_path is not None:
+            return Path(self._app_env_path)
+        try:
+            from app.utils.system import SystemUtils
+            return Path(SystemUtils.get_env_path())
+        except Exception:
+            pass
+        try:
+            from app.core.config import settings
+            return Path(settings.CONFIG_PATH) / APP_ENV_FILENAME
+        except Exception:
+            pass
+        config_dir = str(os.getenv("CONFIG_DIR") or "").strip()
+        if config_dir:
+            return Path(config_dir) / APP_ENV_FILENAME
+        if os.path.isdir("/config"):
+            return Path("/config") / APP_ENV_FILENAME
+        return Path("config") / APP_ENV_FILENAME
+
+    @staticmethod
+    def _read_env_value(content: str, key: str) -> Optional[str]:
+        """读取 env 文本中指定键的值（忽略注释行，兼容 export 前缀与引号）。"""
+        for raw in (content or "").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            if name.strip() != key:
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            return value
+        return None
+
+    @staticmethod
+    def _upsert_env_content(content: str, key: str, value: str) -> str:
+        """更新 env 文本中的键值：保留注释与其他配置项，重复键只保留首个。"""
+        new_line = f"{key}={value}"
+        output: List[str] = []
+        replaced = False
+        for raw in (content or "").splitlines():
+            stripped = raw.strip()
+            body = stripped[7:].strip() if stripped.startswith("export ") else stripped
+            if body and not body.startswith("#") and "=" in body and body.split("=", 1)[0].strip() == key:
+                if not replaced:
+                    output.append(f"export {new_line}" if stripped.startswith("export ") else new_line)
+                    replaced = True
+                continue
+            output.append(raw)
+        if not replaced:
+            output.append(new_line)
+        return "\n".join(output).rstrip("\n") + "\n"
+
+    @staticmethod
+    def _assign_setting_attr(settings_obj: Any, value: str) -> None:
+        """同步宿主内存中的 GITHUB_PROXY，使当前进程立即生效。"""
+        if settings_obj is not None and hasattr(settings_obj, GITHUB_PROXY_KEY):
+            try:
+                setattr(settings_obj, GITHUB_PROXY_KEY, value)
+            except Exception:
+                pass
+
+    def _write_app_env_proxy(self, path: Path, value: str) -> Tuple[bool, bool, str]:
+        """把 GITHUB_PROXY 写入 app.env 并同步宿主内存配置，返回（成功, 是否修改, 说明）。"""
+        settings_obj = None
+        try:
+            from app.core.config import settings as settings_obj
+        except Exception:
+            settings_obj = None
+
+        # 优先调用宿主配置更新接口（同时更新 app.env、内存配置与日志配置）
+        updater = getattr(settings_obj, "update_setting", None) if settings_obj is not None else None
+        if callable(updater):
+            current = str(getattr(settings_obj, GITHUB_PROXY_KEY, "") or "")
+            if current == value:
+                return True, False, "已是当前值"
+            try:
+                ok, message = updater(GITHUB_PROXY_KEY, value)
+            except Exception as err:
+                ok, message = False, str(err)
+            if ok:
+                return True, True, str(message or "已写入")
+            if ok is False:
+                return False, False, str(message or "宿主拒绝修改")
+
+        # 宿主无该接口（或接口未处理）时，直接维护 app.env
+        try:
+            content = path.read_text(encoding="utf-8") if path.exists() else ""
+        except OSError as err:
+            return False, False, f"读取 {path} 失败：{err}"
+        if path.exists() and self._read_env_value(content, GITHUB_PROXY_KEY) == value:
+            self._assign_setting_attr(settings_obj, value)
+            return True, False, "已是当前值"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(self._upsert_env_content(content, GITHUB_PROXY_KEY, value), encoding="utf-8")
+        except OSError as err:
+            return False, False, f"写入 {path} 失败：{err}"
+        self._assign_setting_attr(settings_obj, value)
+        return True, True, "已写入"
+
+    def _publish_github_proxy(self, prefix: str) -> Dict[str, Any]:
+        """把可用代理（直连为空字符串）同步写入 config/app.env 的 GITHUB_PROXY。"""
+        value = self._normalize_proxy(prefix)
+        record: Dict[str, Any] = {
+            "value": value, "path": "", "changed": False,
+            "success": False, "message": "", "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if not self._github_proxy_auto:
+            record["message"] = "未开启「同步写入 GITHUB_PROXY」"
+            return record
+        if not self._enabled:
+            record["message"] = "插件未启用，不修改 GITHUB_PROXY"
+            return record
+
+        path = self._resolve_app_env_path()
+        record["path"] = str(path)
+        env_override = str(os.environ.get(GITHUB_PROXY_KEY) or "").strip()
+        try:
+            with _APP_ENV_LOCK:
+                ok, changed, message = self._write_app_env_proxy(path, value)
+        except Exception as err:
+            ok, changed, message = False, False, str(err)
+        record["success"] = ok
+        record["changed"] = changed
+        record["message"] = message
+        if env_override:
+            record["message"] = f"{message}（注意：检测到环境变量 GITHUB_PROXY={env_override}，重启后环境变量优先）"
+        self.save_data("github_proxy", record)
+        if ok and changed:
+            logger.info(f"MyHosts：已将 Web 代理 {value or '直连（清空）'} 写入 {path} 的 {GITHUB_PROXY_KEY}")
+        elif not ok:
+            logger.warning(f"MyHosts：写入 {path} 的 {GITHUB_PROXY_KEY} 失败：{message}")
+        else:
+            logger.debug(f"MyHosts：{GITHUB_PROXY_KEY} 无需修改：{message}")
+        return record
+
+    def _pick_github_proxy(self, results: Dict[str, Dict[str, Any]]) -> Optional[str]:
+        """从测速结果中选出应写入 GITHUB_PROXY 的代理：当前代理可用则沿用，否则取最快；None 表示不改动。"""
+        current = self._proxy_domain
+        if current:
+            info = results.get(current)
+            if isinstance(info, dict) and info.get("ok"):
+                return current
+        reachable = sorted(
+            (info.get("ms") or 0, prefix)
+            for prefix, info in results.items()
+            if isinstance(info, dict) and info.get("ok")
+        )
+        if reachable:
+            return reachable[0][1]
+        # 当前为直连且没有可用代理时，清空 GITHUB_PROXY；当前代理只是暂时全挂则保持原值
+        return "" if not current else None
 
     # ------------------------------------------------------------------
     # hosts 解析与校验
@@ -1022,6 +1219,7 @@ class MyHosts(_PluginBase):
                     logger.info(f"MyHosts：当前代理不可用，已自动切换为 {label}")
                     self._proxy_domain = prefix
                     self._persist_proxy_domain(prefix)
+                self._publish_github_proxy(prefix)
                 return text, prefix
             except Exception as err:
                 failures.append(f"{label}：{err}")
@@ -1073,6 +1271,9 @@ class MyHosts(_PluginBase):
 
         self.save_data("proxy_speed", results)
         logger.info(f"MyHosts：Web 代理测速完成：{results}")
+        picked = self._pick_github_proxy(results)
+        if picked is not None:
+            self._publish_github_proxy(picked)
         return results
 
     def _speed_line(self, prefix: str, info: Dict[str, Any]) -> str:

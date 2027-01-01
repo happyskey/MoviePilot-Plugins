@@ -15,6 +15,7 @@
   - **IPv4 hosts 地址 / IPv6 hosts 地址**：hosts 列表的原始地址（不含代理前缀），可替换为任意自建地址，留空表示不拉取。
   - **额外列表地址（可选）**：额外的 hosts 列表原始地址（不含代理前缀），默认填入 github-hosts 项目地址；只写入其中的 IPv4 记录，不受「写入 IPv6 记录」影响。
   - **写入 IPv6 记录**：控制 IPv6 列表中的记录是否写入 hosts；容器 / 宿主机没有 IPv6 网络时建议关闭。
+  - **同步写入 GITHUB_PROXY（默认开启）**：同步或测速确认 Web 代理可用后，自动把该代理前缀写入 MoviePilot 配置目录 `config/app.env` 的 `GITHUB_PROXY` 环境变量（选择直连时清空），并同步宿主内存配置使其立即生效，供 MoviePilot 及其他插件下载 GitHub 资源使用。当前代理可用则沿用当前代理，否则写入最快可用代理；全部不可用时保持原值不变。若容器环境变量中也设置了 `GITHUB_PROXY`，环境变量优先级高于 `app.env`（重启后以环境变量为准）。
 - **合并规则**：在线记录与手动 hosts 合并写入，**同一域名以手动 hosts 为准**；在线记录之间按 IPv4 → IPv6 → 额外列表的顺序先到先得。
 - **同步时机**：启用并保存后立即同步一次；之后按「检查更新间隔」每 X 小时同步一次（默认 2 小时）；重启 MoviePilot 后按已保存配置同步一次。
 - **安全写入**：
@@ -38,6 +39,7 @@
 | `ipv6_url` | IPv6 hosts 地址 | CheckTMDB `Tmdb_host_ipv6` |
 | `extra_url` | 额外列表地址（可选） | github-hosts `hosts` |
 | `write_ipv6` | 写入 IPv6 记录 | `true` |
+| `github_proxy_auto` | 将检测可用的 Web 代理同步写入 `config/app.env` 的 `GITHUB_PROXY`（直连时清空） | `true` |
 | `manual_hosts` | 自定义 hosts（每行一条 `ip host`） | 空 |
 
 ## 安装
@@ -66,6 +68,7 @@ docker restart moviepilot-v2
 
 ## 升级说明
 
+- 版本 `1.7.0`：新增「同步写入 GITHUB_PROXY」开关（默认开启）。同步拉取或代理测速确认可用后，自动把该 Web 代理写入 `config/app.env` 的 `GITHUB_PROXY`（直连则清空），并同步宿主内存配置立即生效；写入时保留 `app.env` 中其它配置与注释，重复键合并为一条；
 - 版本 `1.6.0`：配置页精简与排版调整——删除「错误 hosts」模块与「测速结果」文本框、删除「启用插件」与「Web 代理域名」下方说明文案、测速按钮移至「Web 代理域名」同一行末尾（且去掉按钮旁说明文案）、手动 hosts 默认 4 行高、额外列表地址说明文案缩短、检查更新间隔默认改为 2 小时；测速按钮改为 loading 状态驱动，失败时红色告警；
 - 版本 `1.5.0`：测速结果实时刷新到「Web 代理域名」下拉选项（全部 6 个地址都带测速标签，无需保存或重开页面）；`proxy_items` 作为 UI 字段不再被写入持久化配置；
 - 版本 `1.4.0`：配置页新增内联「测试 Web 代理速度」按钮（调用插件 API `/speedtest`，结果就地显示，无需保存/关闭页面）；内置代理地址调整为 6 个（ghproxy.net、gh-proxy.org、v4/v6/cdn.gh-proxy.org、ghfast.top），失败原因区分域名解析失败 / 连接超时 / HTTP 状态；
